@@ -69,7 +69,7 @@ public struct WizardPartialSuccessSummary: Sendable, Equatable {
 @MainActor
 public final class WizardCoordinator: ObservableObject {
     @Published public var step: WizardStep = .confirm
-    @Published public var job: PendingJob
+    public let job: PendingJob
     @Published public var logLines: [String] = []
     @Published public var extractDirectory: URL?
     @Published public var contentMode: ContentMode?
@@ -90,6 +90,12 @@ public final class WizardCoordinator: ObservableObject {
     @Published public var pathCopyCompletedInBoth = false
 
     public let settings: AppSettings
+    public let archiveKind: ZipArchiveKind
+    public var pathHistory: [ListedPath] {
+        let paths = history.listPaths()
+        guard archiveKind == .kds else { return paths }
+        return paths.filter { LastActionValidator.pathBlockReason($0.path) == nil }
+    }
     private let unpackService: UnpackService?
     private let localCopy: LocalCopyService
     private let history: HistoryStore
@@ -118,6 +124,7 @@ public final class WizardCoordinator: ObservableObject {
         makeAdb: @escaping () -> AdbClient
     ) {
         self.job = job
+        self.archiveKind = ZipMatcher.archiveKind(for: job.fileName)
         self.settings = settings
         self.unpackService = unpackService
         self.localCopy = localCopy
@@ -163,20 +170,28 @@ public final class WizardCoordinator: ObservableObject {
             makeAdb: makeAdb
         )
         coordinator.extractDirectory = extractDirectory
-        coordinator.step = .chooseDestination
+        coordinator.chooseInitialDestination()
         coordinator.appendLog("从解压历史继续: \(extractDirectory.path)")
         return coordinator
     }
 
     public func refreshLastActionAvailability() async {
-        let history = self.history
-        let adb = makeAdb().withControl(operation)
-        lastActionAvailability = (try? await runInBackground {
-            history.lastActionAvailability {
-                Set(try adb.listReadyDevices().devices.map(\.sn))
-            }
-        }) ?? .none
-        lastActionBlockReason = lastActionAvailability.blockReason
+        if archiveKind == .kds {
+            lastActionAvailability = kdsLastActionAvailability()
+        } else {
+            let history = self.history
+            let adb = makeAdb().withControl(operation)
+            lastActionAvailability = (try? await runInBackground {
+                history.lastActionAvailability {
+                    Set(try adb.listReadyDevices().devices.map(\.sn))
+                }
+            }) ?? .none
+        }
+    }
+
+    private func kdsLastActionAvailability() -> LastActionAvailability {
+        guard let action = history.lastSuccessfulAction(), action.kind == .path else { return .none }
+        return LastActionValidator.resolve(action: action) { [] }
     }
 
     private func beginOperation() {
@@ -198,6 +213,16 @@ public final class WizardCoordinator: ObservableObject {
 
     public func startPreset(_ preset: ProcessingPreset) async {
         guard step == .confirm, !preparing else { return }
+        lastActionBlockReason = nil
+        guard preset.archiveKind == archiveKind,
+              archiveKind != .kds || (preset.kind == .path && preset.device == nil) else {
+            lastActionBlockReason = "此预设不适用于当前 ZIP。"
+            return
+        }
+        if archiveKind == .kds, LastActionValidator.pathBlockReason(preset.path) != nil {
+            lastActionBlockReason = "预设路径不存在或不可写，请重新选择路径。"
+            return
+        }
         preparing = true
         beginOperation()
         defer { preparing = false }
@@ -214,6 +239,7 @@ public final class WizardCoordinator: ObservableObject {
         destinationKind = preset.kind
         selectedPath = preset.path
         selectedDevice = preset.device
+        pathIsTyped = false
         contentMode = preset.mode
         logDays = preset.logDays
         autoCopyAfterUnpack = true
@@ -223,7 +249,7 @@ public final class WizardCoordinator: ObservableObject {
     public func makePreset(name: String) throws -> ProcessingPreset {
         guard let destinationKind, let contentMode else { throw CopyError.invalidSelection("请先选择复制目标和内容模式") }
         return ProcessingPreset(name: name, kind: destinationKind, mode: contentMode,
-                                path: selectedPath, device: selectedDevice, logDays: logDays)
+                                path: selectedPath, device: selectedDevice, logDays: logDays, archiveKind: archiveKind)
     }
 
     public func appendLog(_ line: String) {
@@ -241,6 +267,7 @@ public final class WizardCoordinator: ObservableObject {
     /// 按上次成功配方：校验通过后解压并进入文件预览。
     public func startLastSuccessfulAction() async {
         guard step == .confirm, !preparing else { return }
+        lastActionBlockReason = nil
         preparing = true
         beginOperation()
         defer { preparing = false }
@@ -303,7 +330,7 @@ public final class WizardCoordinator: ObservableObject {
                 await chooseContentMode(mode)
             } else {
                 autoCopyAfterUnpack = false
-                step = .chooseDestination
+                chooseInitialDestination()
             }
         } catch {
             autoCopyAfterUnpack = false
@@ -313,7 +340,19 @@ public final class WizardCoordinator: ObservableObject {
         }
     }
 
+    private func chooseInitialDestination() {
+        guard archiveKind == .kds else {
+            step = .chooseDestination
+            return
+        }
+        chooseDestination(.path)
+        if case .available(let action) = kdsLastActionAvailability(), let path = action.path {
+            selectPath(path, typed: false)
+        }
+    }
+
     public func chooseDestination(_ kind: DestinationKind) {
+        guard archiveKind != .kds || kind == .path else { return }
         destinationKind = kind
         pathCopyCompletedInBoth = false
         bothPathDescription = nil
@@ -338,6 +377,7 @@ public final class WizardCoordinator: ObservableObject {
     }
 
     public func selectDevice(_ device: AdbDevice) {
+        guard archiveKind != .kds else { return }
         selectedDevice = device
         if destinationKind == .both, pathCopyCompletedInBoth {
             Task { await performCopy() }
@@ -346,8 +386,10 @@ public final class WizardCoordinator: ObservableObject {
         }
     }
 
-    public func chooseContentMode(_ mode: ContentMode) async {
+    public func chooseContentMode(_ requestedMode: ContentMode) async {
         guard let extractDirectory else { return }
+        let isKDS = archiveKind == .kds
+        let mode: ContentMode = isKDS ? .tree : requestedMode
         contentMode = mode
         step = .preview
         previewLoading = true
@@ -357,11 +399,15 @@ public final class WizardCoordinator: ObservableObject {
         previewGeneration = generation
         let days = logDays
         do {
-            let plan = try await runInBackground { try ContentPlanner.make(root: extractDirectory, mode: mode, logDays: days) }
+            let plan = try await runInBackground {
+                try ContentPlanner.make(root: extractDirectory, mode: mode, logDays: days, preserveDirectoryStructure: isKDS)
+            }
             guard previewGeneration == generation, step == .preview else { return }
             contentPlan = plan
             selectedItemIDs = Set(plan.items.map(\.id))
-            if plan.items.isEmpty { errorMessage = "没有符合规则的文件，请返回选择整目录或调整日志天数。" }
+            if plan.items.isEmpty {
+                errorMessage = isKDS ? "解压目录中没有可复制的文件。" : "没有符合规则的文件，请返回选择整目录或调整日志天数。"
+            }
         } catch {
             guard previewGeneration == generation else { return }
             errorMessage = error.localizedDescription
@@ -377,7 +423,12 @@ public final class WizardCoordinator: ObservableObject {
             errorMessage = "已按新的日志天数重新筛选，请确认文件清单。"
             return
         }
-        do { selectedFiles = try contentPlan.selectedFiles(ids: selectedItemIDs) }
+        do {
+            selectedFiles = archiveKind == .kds
+                ? contentPlan.items.map(\.url)
+                : try contentPlan.selectedFiles(ids: selectedItemIDs)
+            guard !selectedFiles.isEmpty else { throw CopyError.emptySource }
+        }
         catch { errorMessage = error.localizedDescription; return }
         await performCopy()
     }
@@ -387,8 +438,13 @@ public final class WizardCoordinator: ObservableObject {
         case .preview:
             previewGeneration = UUID()
             previewLoading = false
-            step = .contentMode
+            if archiveKind == .kds {
+                chooseDestination(.path)
+            } else {
+                step = .contentMode
+            }
         case .choosePath:
+            guard archiveKind != .kds else { return }
             step = .chooseDestination
             destinationKind = nil
             pathCopyCompletedInBoth = false
@@ -431,14 +487,22 @@ public final class WizardCoordinator: ObservableObject {
         contentMode = nil
         partialSuccess = nil
         errorMessage = nil
-        step = .chooseDestination
+        if archiveKind == .kds {
+            chooseDestination(.path)
+        } else {
+            step = .chooseDestination
+        }
     }
 
     public func retry() async {
         if extractDirectory == nil {
             await startUnpack()
         } else if contentMode == nil || (selectedPath == nil && selectedDevice == nil) {
-            step = .chooseDestination
+            if archiveKind == .kds {
+                chooseDestination(.path)
+            } else {
+                step = .chooseDestination
+            }
         } else if selectedFiles.isEmpty, let contentMode {
             await chooseContentMode(contentMode)
         } else {
@@ -451,6 +515,7 @@ public final class WizardCoordinator: ObservableObject {
     }
 
     public func retryDeviceAfterPartial() async {
+        guard archiveKind != .kds else { return }
         guard destinationKind == .both, pathCopyCompletedInBoth, selectedDevice != nil else {
             step = .chooseDevice
             return
@@ -459,6 +524,7 @@ public final class WizardCoordinator: ObservableObject {
     }
 
     public func changeDeviceAfterPartial() {
+        guard archiveKind != .kds else { return }
         selectedDevice = nil
         step = .chooseDevice
     }
@@ -467,6 +533,10 @@ public final class WizardCoordinator: ObservableObject {
         guard let extractDirectory, let contentMode, let destinationKind else {
             errorMessage = "内部状态不完整"
             step = .failure
+            return
+        }
+        guard archiveKind != .kds || destinationKind == .path else {
+            resetToChooseDestination()
             return
         }
         guard !step.isIrreversibleInProgress, !selectedFiles.isEmpty else { return }
@@ -568,12 +638,21 @@ public final class WizardCoordinator: ObservableObject {
         guard let selectedPath else {
             throw CopyError.createDirectoryFailed(URL(fileURLWithPath: "/"), "未选路径")
         }
-        guard let extractDirectory, let contentMode else {
+        guard extractDirectory != nil, contentMode != nil else {
             throw CopyError.createDirectoryFailed(URL(fileURLWithPath: "/"), "内部状态不完整")
         }
+        if archiveKind == .kds, !pathIsTyped, LastActionValidator.pathBlockReason(selectedPath) != nil {
+            throw CopyError.invalidSelection("目标路径不可用，请重新选择路径。")
+        }
         let base = URL(fileURLWithPath: (selectedPath as NSString).standardizingPath)
-        let actual = try await copyLocal(mode: contentMode, extract: extractDirectory, destBase: base)
-        if !pathIsTyped || history.isPathKnown(base.path) {
+        let archiveFolderName = URL(fileURLWithPath: job.fileName).deletingPathExtension().lastPathComponent
+        let localCopy = self.localCopy
+        let files = selectedFiles
+        let control = operation
+        let actual = try await runInBackground {
+            try localCopy.copyFiles(files, to: base, archiveFolderName: archiveFolderName, control: control)
+        }
+        if archiveKind == .kds || !pathIsTyped || history.isPathKnown(base.path) {
             history.touchPath(base.path)
             needsRememberPrompt = false
         } else {
@@ -641,13 +720,6 @@ public final class WizardCoordinator: ObservableObject {
         if remember {
             history.touchPath(path)
         }
-    }
-
-    private func copyLocal(mode: ContentMode, extract: URL, destBase: URL) async throws -> URL {
-        let localCopy = self.localCopy
-        let files = selectedFiles
-        let control = operation
-        return try await runInBackground { try localCopy.copyFiles(files, to: destBase, control: control) }
     }
 
     private func copyDevice(mode: ContentMode, extract: URL, device: AdbDevice) async throws -> AdbResolveResult {

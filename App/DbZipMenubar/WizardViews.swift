@@ -48,7 +48,7 @@ struct WizardFlowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            WizardProgressHeader(step: coordinator.step, title: titleForStep)
+            WizardProgressHeader(step: coordinator.step, title: titleForStep, archiveKind: coordinator.archiveKind)
             content
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(.top, 4)
@@ -64,7 +64,7 @@ struct WizardFlowView: View {
         case .confirm: return "确认文件"
         case .unpacking: return "解压中"
         case .chooseDestination: return "选择复制位置"
-        case .contentMode: return "内容模式"
+        case .contentMode: return coordinator.archiveKind == .kds ? "准备复制" : "内容模式"
         case .preview: return "确认复制内容"
         case .choosePath: return "选择路径"
         case .chooseDevice:
@@ -86,7 +86,12 @@ struct WizardFlowView: View {
         case .chooseDestination:
             DestinationStepView(coordinator: coordinator)
         case .contentMode:
-            ContentModeStepView(coordinator: coordinator)
+            if coordinator.archiveKind == .kds {
+                ProgressView("读取文件清单…")
+                    .task { await coordinator.chooseContentMode(.tree) }
+            } else {
+                ContentModeStepView(coordinator: coordinator)
+            }
         case .preview:
             ContentPreviewStepView(coordinator: coordinator)
         case .choosePath:
@@ -108,6 +113,7 @@ struct WizardFlowView: View {
 private struct WizardProgressHeader: View {
     let step: WizardStep
     let title: String
+    let archiveKind: ZipArchiveKind
 
     private var index: Int {
         switch step {
@@ -123,7 +129,8 @@ private struct WizardProgressHeader: View {
         switch step {
         case .confirm, .unpacking: return "确认"
         case .chooseDestination, .choosePath, .chooseDevice: return "复制目标"
-        case .contentMode, .preview, .copying, .success, .partialSuccess, .failure: return "内容模式"
+        case .contentMode, .preview, .copying, .success, .partialSuccess, .failure:
+            return archiveKind == .kds ? "复制内容" : "内容模式"
         }
     }
 
@@ -407,6 +414,7 @@ struct ConfirmStepView: View {
     @EnvironmentObject private var appModel: AppModel
 
     var body: some View {
+        let presets = appModel.presets.filter { $0.archiveKind == coordinator.archiveKind }
         VStack(alignment: .leading, spacing: 14) {
             FileIdentityCard(
                 fileName: coordinator.job.fileName,
@@ -415,7 +423,7 @@ struct ConfirmStepView: View {
                 forced: coordinator.job.forced
             )
 
-            if let reason = coordinator.lastActionBlockReason,
+            if let reason = coordinator.lastActionBlockReason ?? coordinator.lastActionAvailability.blockReason,
                !reason.isEmpty {
                 Text(reason)
                     .font(.caption)
@@ -425,9 +433,9 @@ struct ConfirmStepView: View {
                     .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if !appModel.presets.isEmpty {
+            if !presets.isEmpty {
                 Menu("使用处理预设…") {
-                    ForEach(appModel.presets) { preset in
+                    ForEach(presets) { preset in
                         Button(preset.name) { Task { await coordinator.startPreset(preset) } }
                     }
                 }
@@ -538,7 +546,7 @@ struct DestinationStepView: View {
             }
             ChoiceCardButton(
                 title: "指定路径",
-                subtitle: "本地目录 · 每次写入 01/02… 子目录",
+                subtitle: "本地目录 · 编号子目录下保留 ZIP 文件名",
                 systemImage: "folder"
             ) {
                 coordinator.chooseDestination(.path)
@@ -605,10 +613,11 @@ struct PathStepView: View {
     @State private var typedPath = ""
 
     var body: some View {
-        let paths = appModel.history.listPaths()
+        let paths = coordinator.pathHistory
+        let isKDS = coordinator.archiveKind == .kds
         VStack(alignment: .leading, spacing: 12) {
             if paths.isEmpty {
-                Text("尚未配置过本地路径。")
+                Text(isKDS ? "请选择 KDS 诊断包的本地复制路径。" : "尚未配置过本地路径。")
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView {
@@ -653,7 +662,17 @@ struct PathStepView: View {
                 }
             }
 
-            Button("返回") { coordinator.goBack() }
+            if isKDS {
+                HStack {
+                    if let dir = coordinator.extractDirectory {
+                        Button("打开解压目录") { NSWorkspace.shared.open(dir) }
+                    }
+                    Spacer()
+                    Button("取消") { appModel.handleCancelCopyKeepExtract() }
+                }
+            } else {
+                Button("返回") { coordinator.goBack() }
+            }
         }
     }
 }
@@ -794,14 +813,14 @@ struct SuccessStepView: View {
                     .buttonStyle(.bordered)
                     if let path = success.pathDescription {
                         Button(promptCopied ? "已复制" : "复制提示词") {
-                            copyPosdebugPrompt(for: path)
+                            copyDebugPrompt(for: path)
                         }
                         .buttonStyle(.bordered)
                     }
                 }
             }
             PresetSaveRow(coordinator: coordinator)
-            if appModel.pendingJobs.contains(where: { $0.id != coordinator.job.id }) {
+            if appModel.hasNextPending(after: coordinator.job) {
                 Button("完成并处理下一项") { appModel.finishAndOpenNext() }
             }
             Button("完成") { appModel.handleWizardFinished() }
@@ -830,8 +849,9 @@ struct SuccessStepView: View {
         }
     }
 
-    private func copyPosdebugPrompt(for path: String) {
-        let prompt = "/posdebug 请分析 \(path) 下的文件 "
+    private func copyDebugPrompt(for path: String) {
+        let skill = coordinator.archiveKind == .kds ? "/kdsdebug" : "/posdebug"
+        let prompt = "\(skill) 请分析 \(path) 下的文件 "
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(prompt, forType: .string)
         promptCopied = true
@@ -907,11 +927,11 @@ struct FailureStepView: View {
                 }
                 .buttonStyle(.bordered)
                 if coordinator.extractDirectory != nil {
-                    Button("换目标") {
+                    Button(coordinator.archiveKind == .kds ? "换路径" : "换目标") {
                         coordinator.resetToChooseDestination()
                     }
                     .buttonStyle(.bordered)
-                    if coordinator.destinationKind != nil, !coordinator.pathCopyCompletedInBoth {
+                    if coordinator.archiveKind == .pos, coordinator.destinationKind != nil, !coordinator.pathCopyCompletedInBoth {
                         Button("换内容模式") {
                             coordinator.step = .contentMode
                         }

@@ -73,6 +73,8 @@ struct SettingsView: View {
                 ForEach(appModel.presets) { preset in
                     HStack {
                         Text(preset.name)
+                        Text(preset.archiveKind.rawValue.uppercased())
+                            .foregroundStyle(.secondary)
                         Spacer()
                         Button("删除", role: .destructive) { appModel.deletePreset(preset) }
                     }

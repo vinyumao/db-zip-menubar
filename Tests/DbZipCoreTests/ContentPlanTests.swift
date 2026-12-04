@@ -39,4 +39,29 @@ final class ContentPlanTests: XCTestCase {
         try store.remove(id: preset.id)
         XCTAssertTrue(PresetStore(appSupportDirectory: root).presets.isEmpty)
     }
+
+    @MainActor
+    func testKdsPresetIsIsolatedFromLegacyPosPreset() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacyJSON = """
+        [{"id":"legacy-pos","name":"分析","kind":"path","mode":"common","path":"/tmp/pos","logDays":5}]
+        """
+        try Data(legacyJSON.utf8).write(to: root.appendingPathComponent("presets.json"))
+        let store = PresetStore(appSupportDirectory: root)
+        let pos = try XCTUnwrap(store.presets.first)
+        XCTAssertEqual(pos.archiveKind, .pos)
+
+        let kds = ProcessingPreset(name: pos.name, kind: .path, mode: .common,
+                                   path: "/tmp/kds", device: nil, archiveKind: .kds)
+        try store.save(kds)
+        XCTAssertEqual(PresetStore(appSupportDirectory: root).presets, [kds, pos])
+
+        var invalid = kds
+        invalid.kind = .both
+        invalid.device = AdbDevice(sn: "test-device", brand: "test", model: "test")
+        XCTAssertThrowsError(try store.save(invalid))
+        XCTAssertEqual(store.presets, [kds, pos])
+    }
 }

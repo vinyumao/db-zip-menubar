@@ -42,8 +42,15 @@ public struct LocalCopyService {
         return try copyFiles(children, to: destinationBase)
     }
 
-    public func copyFiles(_ files: [URL], to base: URL, control: OperationControl? = nil) throws -> URL {
+    /// 若指定 ZIP 文件对应的文件夹名，返回编号目录下实际存放文件的子目录。
+    public func copyFiles(_ files: [URL], to base: URL, archiveFolderName: String? = nil, control: OperationControl? = nil) throws -> URL {
         guard !files.isEmpty else { throw CopyError.emptySource }
+        if let archiveFolderName {
+            guard !archiveFolderName.isEmpty, archiveFolderName != ".", archiveFolderName != "..",
+                  !archiveFolderName.contains("/"), !archiveFolderName.contains("\0") else {
+                throw CopyError.invalidSelection("ZIP 文件夹名称无效")
+            }
+        }
         let normalizedBase = base.resolvingSymlinksInPath().standardizedFileURL.path
         for source in files {
             let path = source.resolvingSymlinksInPath().standardizedFileURL.path
@@ -56,10 +63,17 @@ public struct LocalCopyService {
         let staging = base.appendingPathComponent(".dbzip-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fileManager.removeItem(at: staging) }
+        let stagingContent: URL
+        if let archiveFolderName {
+            stagingContent = staging.appendingPathComponent(archiveFolderName, isDirectory: true)
+            try fileManager.createDirectory(at: stagingContent, withIntermediateDirectories: false)
+        } else {
+            stagingContent = staging
+        }
         for (index, file) in files.enumerated() {
             try control?.checkCancellation()
             control?.onProgress("本地复制 \(index + 1)/\(files.count)：\(file.lastPathComponent)")
-            let target = staging.appendingPathComponent(file.lastPathComponent)
+            let target = stagingContent.appendingPathComponent(file.lastPathComponent)
             do { try fileManager.copyItem(at: file, to: target) }
             catch { throw CopyError.copyFailed(file, target, error.localizedDescription) }
         }
@@ -68,6 +82,9 @@ public struct LocalCopyService {
         // The reserved numbered directory is empty; publish the completed tree in one move.
         try fileManager.removeItem(at: destination)
         try fileManager.moveItem(at: staging, to: destination)
+        if let archiveFolderName {
+            return destination.appendingPathComponent(archiveFolderName, isDirectory: true)
+        }
         return destination
     }
 

@@ -1,12 +1,23 @@
 import Foundation
 
-/// 支持旧脚本 `is_target_zip` 的业务包和 upload_log 日志包；`.zip` 后缀大小写不敏感。
+public enum ZipArchiveKind: String, Codable, Sendable {
+    case pos
+    case kds
+}
+
+/// 支持 KDS 诊断包、POS 业务包和 upload_log 日志包。
 public enum ZipMatcher {
     private static let uploadLogPattern = #"^upload_log_[^_]+_[^_]+_[^_]+_[0-9]{10,}\.zip$"#
+
+    public static func archiveKind(for fileName: String) -> ZipArchiveKind {
+        let lower = fileName.lowercased()
+        return lower.hasPrefix("kds_") && lower.hasSuffix(".zip") ? .kds : .pos
+    }
 
     public static func isTargetZip(_ fileName: String) -> Bool {
         let lower = fileName.lowercased()
         guard lower.hasSuffix(".zip") else { return false }
+        if archiveKind(for: fileName) == .kds { return true }
 
         if lower.range(of: uploadLogPattern, options: .regularExpression) != nil {
             return true

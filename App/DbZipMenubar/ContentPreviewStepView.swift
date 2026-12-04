@@ -5,7 +5,13 @@ struct ContentPreviewStepView: View {
     @ObservedObject var coordinator: WizardCoordinator
 
     var body: some View {
+        let isKDS = coordinator.archiveKind == .kds
         VStack(alignment: .leading, spacing: 12) {
+            if isKDS, let path = coordinator.selectedPath {
+                Text("复制到 \(path)")
+                    .font(.callout)
+                    .textSelection(.enabled)
+            }
             if coordinator.contentMode == .common {
                 HStack {
                     Text("最近日志天数")
@@ -24,26 +30,30 @@ struct ContentPreviewStepView: View {
                     Text(warning).font(.caption).foregroundStyle(.orange)
                 }
                 HStack {
-                    Text("已选 \(coordinator.selectedItemIDs.count)/\(plan.items.count) 项 · \(formattedBytes(plan.items.filter { coordinator.selectedItemIDs.contains($0.id) }.reduce(0) { $0 + $1.bytes }))")
-                        .font(.callout)
-                    Spacer()
-                    Button("全选") { coordinator.selectedItemIDs = Set(plan.items.map(\.id)) }
+                    if isKDS {
+                        Text("整目录 · \(plan.items.count) 项 · \(formattedBytes(plan.totalBytes))")
+                            .font(.callout)
+                    } else {
+                        Text("已选 \(coordinator.selectedItemIDs.count)/\(plan.items.count) 项 · \(formattedBytes(plan.items.filter { coordinator.selectedItemIDs.contains($0.id) }.reduce(0) { $0 + $1.bytes }))")
+                            .font(.callout)
+                        Spacer()
+                        Button("全选") { coordinator.selectedItemIDs = Set(plan.items.map(\.id)) }
+                    }
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(plan.items) { item in
-                            Toggle(isOn: Binding(
-                                get: { coordinator.selectedItemIDs.contains(item.id) },
-                                set: { if $0 { coordinator.selectedItemIDs.insert(item.id) } else { coordinator.selectedItemIDs.remove(item.id) } }
-                            )) {
-                                HStack {
-                                    Image(systemName: item.isDirectory ? "folder" : "doc")
-                                    Text(item.url.lastPathComponent).lineLimit(2).help(item.url.path)
-                                    Spacer()
-                                    Text(formattedBytes(item.bytes)).foregroundStyle(.secondary)
+                            if isKDS {
+                                itemLabel(item)
+                            } else {
+                                Toggle(isOn: Binding(
+                                    get: { coordinator.selectedItemIDs.contains(item.id) },
+                                    set: { if $0 { coordinator.selectedItemIDs.insert(item.id) } else { coordinator.selectedItemIDs.remove(item.id) } }
+                                )) {
+                                    itemLabel(item)
                                 }
+                                .toggleStyle(.checkbox)
                             }
-                            .toggleStyle(.checkbox)
                         }
                     }
                     .padding(8)
@@ -54,13 +64,22 @@ struct ContentPreviewStepView: View {
             if let error = coordinator.errorMessage { Text(error).foregroundStyle(.red).font(.callout) }
             PresetSaveRow(coordinator: coordinator)
             HStack {
-                Button("返回") { coordinator.goBack() }
+                Button(isKDS ? "更换路径" : "返回") { coordinator.goBack() }
                 Spacer()
                 Button("确认并复制") { Task { await coordinator.confirmPreview() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(coordinator.previewLoading || coordinator.selectedItemIDs.isEmpty || coordinator.contentPlan == nil)
             }
+        }
+    }
+
+    private func itemLabel(_ item: ContentItem) -> some View {
+        HStack {
+            Image(systemName: item.isDirectory ? "folder" : "doc")
+            Text(item.url.lastPathComponent).lineLimit(2).help(item.url.path)
+            Spacer()
+            Text(formattedBytes(item.bytes)).foregroundStyle(.secondary)
         }
     }
 

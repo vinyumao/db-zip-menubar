@@ -37,10 +37,11 @@ public struct ContentPlan: Sendable {
 }
 
 public enum ContentPlanner {
-    public static func make(root: URL, mode: ContentMode, logDays: Int = 5) throws -> ContentPlan {
+    public static func make(root: URL, mode: ContentMode, logDays: Int = 5, preserveDirectoryStructure: Bool = false) throws -> ContentPlan {
         let fm = FileManager.default
         var effective = root
         for _ in 0..<8 {
+            guard !preserveDirectoryStructure else { break }
             let children = try fm.contentsOfDirectory(at: effective, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
                 .filter { $0.lastPathComponent != "__MACOSX" }
             guard children.count == 1 else { break }
@@ -53,7 +54,7 @@ public enum ContentPlanner {
         case .common: files = try CommonFilesCollector.collect(in: effective, logDays: logDays).files
         case .tree:
             files = try fm.contentsOfDirectory(at: effective, includingPropertiesForKeys: nil, options: [])
-                .filter { $0.lastPathComponent != "__MACOSX" && $0.lastPathComponent != ".DS_Store" }
+                .filter { preserveDirectoryStructure || ($0.lastPathComponent != "__MACOSX" && $0.lastPathComponent != ".DS_Store") }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
         }
         let items = try files.map { url -> ContentItem in

@@ -4,8 +4,18 @@ import XCTest
 final class ZipMatcherTests: XCTestCase {
     func testAcceptsTypicalBusinessZip() {
         let name = "shop_123456789_backup_1710000000.zip"
+        XCTAssertEqual(ZipMatcher.archiveKind(for: name), .pos)
         XCTAssertTrue(ZipMatcher.isTargetZip(name))
         XCTAssertNil(ZipMatcher.mismatchReason(for: name))
+    }
+
+    func testKDSPrefixTakesPriorityAndDoesNotRequirePOSFields() {
+        for name in ["kds_in-ID_123456789_testdevice_1730000000000.zip", "KDS_diagnostics.ZIP"] {
+            XCTAssertEqual(ZipMatcher.archiveKind(for: name), .kds)
+            XCTAssertTrue(ZipMatcher.isTargetZip(name))
+            XCTAssertNil(ZipMatcher.mismatchReason(for: name))
+        }
+        XCTAssertFalse(ZipMatcher.isTargetZip("kds_diagnostics.zip.download"))
     }
 
     func testRejectsInsufficientUnderscores() {

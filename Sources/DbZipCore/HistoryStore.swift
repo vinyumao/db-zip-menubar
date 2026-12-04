@@ -124,15 +124,8 @@ public enum LastActionValidator {
         case .both:
             return .none
         case .path:
-            guard let path = action.path, !path.isEmpty else {
-                return .unavailable(action, reason: "上次路径记录不完整，请自定义处理。")
-            }
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-                return .unavailable(action, reason: "上次路径不存在或不是目录，请自定义处理重新选择。")
-            }
-            guard fileManager.isWritableFile(atPath: path) else {
-                return .unavailable(action, reason: "上次路径不可写，请自定义处理重新选择。")
+            if let reason = pathBlockReason(action.path, fileManager: fileManager) {
+                return .unavailable(action, reason: reason)
             }
             return .available(action)
         case .device:
@@ -149,6 +142,18 @@ public enum LastActionValidator {
                 return .unavailable(action, reason: error.localizedDescription)
             }
         }
+    }
+
+    static func pathBlockReason(_ path: String?, fileManager: FileManager = .default) -> String? {
+        guard let path, !path.isEmpty else { return "上次路径记录不完整，请自定义处理。" }
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            return "上次路径不存在或不是目录，请自定义处理重新选择。"
+        }
+        guard fileManager.isWritableFile(atPath: path) else {
+            return "上次路径不可写，请自定义处理重新选择。"
+        }
+        return nil
     }
 }
 
@@ -210,18 +215,19 @@ public final class HistoryStore: @unchecked Sendable {
 
     public init(
         appSupportDirectory: URL,
+        archiveKind: ZipArchiveKind = .pos,
         legacyHistoryURL: URL = HistoryStore.defaultLegacyURL,
         fileManager: FileManager = .default,
         now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }
     ) {
         self.fileManager = fileManager
         self.now = now
-        self.fileURL = appSupportDirectory.appendingPathComponent("history.json")
+        self.fileURL = appSupportDirectory.appendingPathComponent(archiveKind == .kds ? "kds-history.json" : "history.json")
         self.legacyURL = legacyHistoryURL
         self.migratedMarkerURL = appSupportDirectory.appendingPathComponent("history.migrated")
         try? fileManager.createDirectory(at: appSupportDirectory, withIntermediateDirectories: true)
         self.cache = HistoryStore.load(from: fileURL, fileManager: fileManager) ?? HistoryData()
-        migrateIfNeeded()
+        if archiveKind == .pos { migrateIfNeeded() }
     }
 
     public static var defaultLegacyURL: URL {

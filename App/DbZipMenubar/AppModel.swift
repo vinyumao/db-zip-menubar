@@ -22,10 +22,11 @@ final class AppModel: ObservableObject {
     @Published var watchingStarting = false
     @Published var watcherRunning = false
     private var watchGeneration = UUID()
-    @Published var batchPreset: ProcessingPreset?
+    @Published private var batchPreset: ProcessingPreset?
     let presetStore: PresetStore
 
     let history: HistoryStore
+    private let kdsHistory: HistoryStore
     let extractHistory: ExtractHistoryStore
     let ignoreStore: IgnoreStore
     let pendingStore: PendingStore
@@ -51,6 +52,7 @@ final class AppModel: ObservableObject {
         self.presetStore = PresetStore(appSupportDirectory: support)
         self.presets = presetStore.presets
         self.history = HistoryStore(appSupportDirectory: support)
+        self.kdsHistory = HistoryStore(appSupportDirectory: support, archiveKind: .kds)
         self.extractHistory = ExtractHistoryStore(appSupportDirectory: support)
         self.ignoreStore = IgnoreStore(appSupportDirectory: support)
         self.pendingStore = PendingStore(appSupportDirectory: support)
@@ -173,7 +175,13 @@ final class AppModel: ObservableObject {
     /// 打开 wizard；缺文件则提示并删记录。返回是否成功打开。
     @discardableResult
     func openWizard(for job: PendingJob) -> Bool {
+        openWizard(for: job, applying: nil)
+    }
+
+    private func openWizard(for job: PendingJob, applying preset: ProcessingPreset?) -> Bool {
         guard !maintenanceBusy else { return false }
+        let archiveKind = ZipMatcher.archiveKind(for: job.fileName)
+        if let preset, preset.archiveKind != archiveKind { return false }
         if let active = activeCoordinator {
             if active.job.id == job.id {
                 NotificationCenter.default.post(name: .openWizardWindow, object: nil)
@@ -202,17 +210,29 @@ final class AppModel: ObservableObject {
         }
 
         jobQueue.begin(job)
-        activeCoordinator = WizardCoordinator(
+        let coordinator = WizardCoordinator(
             job: job,
             settings: settings,
-            history: history,
+            history: historyStore(for: archiveKind),
             extractHistory: extractHistory,
             makeAdb: { [weak self] in
                 AdbClient(configuredPath: self?.settings.adbPath)
             }
         )
+        batchPreset = preset
+        activeCoordinator = coordinator
         NotificationCenter.default.post(name: .openWizardWindow, object: nil)
+        if let preset {
+            Task {
+                guard activeCoordinator === coordinator else { return }
+                await coordinator.startPreset(preset)
+            }
+        }
         return true
+    }
+
+    private func historyStore(for archiveKind: ZipArchiveKind) -> HistoryStore {
+        archiveKind == .kds ? kdsHistory : history
     }
 
     func openExtractSession(_ session: ExtractSession) -> Bool {
@@ -233,11 +253,12 @@ final class AppModel: ObservableObject {
             }
         }
 
+        batchPreset = nil
         activeCoordinator = WizardCoordinator.resumeFromExtract(
             extractDirectory: session.extractURL,
             sourceFileName: session.sourceFileName,
             settings: settings,
-            history: history,
+            history: historyStore(for: ZipMatcher.archiveKind(for: session.sourceFileName)),
             extractHistory: extractHistory,
             makeAdb: { [weak self] in
                 AdbClient(configuredPath: self?.settings.adbPath)
@@ -340,21 +361,35 @@ final class AppModel: ObservableObject {
         activeCoordinator = nil
         refreshPending()
         refreshExtractSessions()
-        if let next = pendingJobs.first, openWizard(for: next) {
-            if let preset = batchPreset, let coordinator = activeCoordinator {
-                Task { await coordinator.startPreset(preset) }
-            }
-        } else { batchPreset = nil; dismissWizard(); closePendingListIfEmpty() }
+        let preset = batchPreset
+        if let next = nextPendingJob(matching: preset?.archiveKind), openWizard(for: next, applying: preset) { return }
+        dismissWizard()
+        closePendingListIfEmpty()
     }
 
     func startBatch(preset: ProcessingPreset) {
-        guard activeCoordinator == nil, let next = pendingJobs.first else {
+        guard activeCoordinator == nil else {
             pendingUserMessage = "请先结束当前流程，再启动批量处理。"
             return
         }
-        batchPreset = preset
-        if openWizard(for: next), let coordinator = activeCoordinator {
-            Task { await coordinator.startPreset(preset) }
+        guard let next = nextPendingJob(matching: preset.archiveKind) else {
+            pendingUserMessage = "没有可应用此预设的待处理 ZIP。"
+            return
+        }
+        _ = openWizard(for: next, applying: preset)
+    }
+
+    func hasPendingJobs(for archiveKind: ZipArchiveKind) -> Bool {
+        nextPendingJob(matching: archiveKind) != nil
+    }
+
+    func hasNextPending(after job: PendingJob) -> Bool {
+        nextPendingJob(excluding: job.id, matching: batchPreset?.archiveKind) != nil
+    }
+
+    private func nextPendingJob(excluding id: String? = nil, matching archiveKind: ZipArchiveKind?) -> PendingJob? {
+        pendingJobs.first { job in
+            job.id != id && (archiveKind == nil || ZipMatcher.archiveKind(for: job.fileName) == archiveKind)
         }
     }
 
@@ -390,14 +425,16 @@ final class AppModel: ObservableObject {
     }
 
     func handleCancelCopyKeepExtract() {
+        let isKDS = activeCoordinator?.archiveKind == .kds
         handleWizardFinished()
         refreshExtractSessions()
-        pendingUserMessage = "已保留解压目录。可从菜单「解压历史」继续复制或推送。"
+        pendingUserMessage = isKDS
+            ? "已保留解压目录。可从菜单「解压历史」继续复制。"
+            : "已保留解压目录。可从菜单「解压历史」继续复制或推送。"
     }
 
     func handleWizardFinished() {
         guard let coordinator = activeCoordinator else { return }
-        batchPreset = nil
         jobQueue.markFinished(coordinator.job)
         dismissWizard()
         refreshPending()
@@ -407,6 +444,7 @@ final class AppModel: ObservableObject {
 
     /// 清掉进行中任务并关闭 Wizard 窗口，避免停在「没有进行中的任务」。
     func dismissWizard() {
+        batchPreset = nil
         activeCoordinator = nil
         NotificationCenter.default.post(name: .dismissWizardWindow, object: nil)
         // 通知可能尚未送达时再兜底关一次
@@ -448,7 +486,7 @@ final class AppModel: ObservableObject {
 
     func notifyNewJob(_ job: PendingJob) {
         let content = UNMutableNotificationContent()
-        content.title = "发现待处理 DB zip"
+        content.title = ZipMatcher.archiveKind(for: job.fileName) == .kds ? "发现待处理 KDS ZIP" : "发现待处理 DB zip"
         content.body = job.fileName
         content.sound = .default
         content.userInfo = ["jobId": job.id]

@@ -20,7 +20,10 @@ struct PendingListView: View {
                 if !appModel.presets.isEmpty {
                     Menu("批量预设…") {
                         ForEach(appModel.presets) { preset in
-                            Button(preset.name) { appModel.startBatch(preset: preset) }
+                            Button("\(preset.archiveKind.rawValue.uppercased()) · \(preset.name)") {
+                                appModel.startBatch(preset: preset)
+                            }
+                            .disabled(!appModel.hasPendingJobs(for: preset.archiveKind))
                         }
                     }
                     .disabled(appModel.pendingJobs.isEmpty || appModel.activeCoordinator != nil)
