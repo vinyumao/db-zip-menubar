@@ -34,6 +34,33 @@ final class ZipMatcherTests: XCTestCase {
         XCTAssertTrue(ZipMatcher.isTargetZip("shop_123456789_backup_1710000000.ZIP"))
     }
 
+    func testAcceptsNumberedDownloads() {
+        for name in [
+            "upload_log_xx_yy_TESTDEVICE001_1730000000000 (1).zip",
+            "upload_log_xx_yy_TESTDEVICE001_1730000000000 (2).ZIP",
+            "shop_123456789_backup_1710000000 (12).zip",
+            "shop_123456789_backup_1710000000(3).zip",
+            "kds_diagnostics (3).zip"
+        ] {
+            XCTAssertTrue(ZipMatcher.isTargetZip(name), name)
+            XCTAssertNil(ZipMatcher.mismatchReason(for: name), name)
+        }
+    }
+
+    func testNumberingDoesNotBypassFilenameValidation() {
+        for name in [
+            "upload_log_xx_yy_device_173000000 (1).zip",
+            "upload_log_xx_yy_device_1730000000000 (copy).zip",
+            "upload_log_xx_yy_device_1730000000000 (1).zip.crdownload",
+            "shop_12345678_backup_1710000000 (1).zip",
+            "shop_123456789_backup_1710000000 (-1).zip",
+            "shop_123456789_backup_1710000000 (2) extra.zip"
+        ] {
+            XCTAssertFalse(ZipMatcher.isTargetZip(name), name)
+            XCTAssertNotNil(ZipMatcher.mismatchReason(for: name), name)
+        }
+    }
+
     func testAcceptsUploadLogZip() {
         for name in [
             "upload_log_xx_yy_A49C002B00900013_1793771967067.zip",

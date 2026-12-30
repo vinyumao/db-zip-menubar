@@ -19,28 +19,32 @@ struct DbZipMenubarApp: App {
         Settings {
             SettingsView()
                 .environmentObject(appModel)
-                .raiseWindowOnAppear()
+                .background(FloatingWindowAccessor(role: .settings))
         }
+        .defaultPosition(.center)
 
         Window("待处理", id: "pending") {
             PendingListView()
                 .environmentObject(appModel)
-                .raiseWindowOnAppear()
+                .background(FloatingWindowAccessor(role: .pending))
         }
+        .defaultPosition(.center)
         .defaultSize(width: 480, height: 420)
 
         Window("解压历史", id: "extractHistory") {
             ExtractHistoryView()
                 .environmentObject(appModel)
-                .raiseWindowOnAppear()
+                .background(FloatingWindowAccessor(role: .history))
         }
+        .defaultPosition(.center)
         .defaultSize(width: 520, height: 460)
 
         Window("DB Zip Wizard", id: "wizard") {
             WizardRootView()
                 .environmentObject(appModel)
-                .raiseWindowOnAppear()
+                .background(FloatingWindowAccessor(role: .wizard))
         }
+        .defaultPosition(.center)
         .defaultSize(width: 520, height: 320)
         .windowResizability(.contentSize)
     }

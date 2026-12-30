@@ -27,8 +27,7 @@ struct WizardRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openWizardWindow)) { _ in
-            openWindow(id: "wizard")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "wizard")
         }
         .onReceive(NotificationCenter.default.publisher(for: .dismissWizardWindow)) { _ in
             dismiss()
@@ -372,16 +371,18 @@ private struct ChoiceCardButton: View {
 
 // MARK: - Button styles
 
-/// 白底描边：稍后 / 自定义处理
-private struct WizardWhiteButtonStyle: ButtonStyle {
+private struct WizardSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
+            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.white)
+                    .fill(Color(nsColor: .controlBackgroundColor))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -391,7 +392,7 @@ private struct WizardWhiteButtonStyle: ButtonStyle {
     }
 }
 
-/// 弱化文字按钮：忽略（与白底按钮区分）
+/// 弱化文字按钮，用于「忽略」。
 private struct WizardGhostButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -446,7 +447,7 @@ struct ConfirmStepView: View {
                 Button("忽略") { appModel.handleIgnore() }
                     .buttonStyle(WizardGhostButtonStyle())
                 Button("稍后") { appModel.handleLater() }
-                    .buttonStyle(WizardWhiteButtonStyle())
+                    .buttonStyle(WizardSecondaryButtonStyle())
                 Spacer(minLength: 8)
                 trailingActions
             }
@@ -470,7 +471,7 @@ struct ConfirmStepView: View {
             Button("自定义处理") {
                 Task { await coordinator.startUnpack() }
             }
-            .buttonStyle(WizardWhiteButtonStyle())
+            .buttonStyle(WizardSecondaryButtonStyle())
             Button {
                 Task { await coordinator.startLastSuccessfulAction() }
             } label: {
@@ -499,7 +500,7 @@ struct ConfirmStepView: View {
                 .padding(.vertical, 2)
             }
             .disabled(true)
-            .buttonStyle(WizardWhiteButtonStyle())
+            .buttonStyle(WizardSecondaryButtonStyle())
             Button("自定义处理") {
                 Task { await coordinator.startUnpack() }
             }
@@ -678,6 +679,7 @@ struct PathStepView: View {
 }
 
 struct DeviceStepView: View {
+    @Environment(\.openSettings) private var openSettings
     @ObservedObject var coordinator: WizardCoordinator
     @EnvironmentObject private var appModel: AppModel
     @State private var devices: [AdbDevice] = []
@@ -708,8 +710,8 @@ struct DeviceStepView: View {
             if let errorText {
                 Text(errorText).foregroundStyle(.red)
                 Button("打开设置") {
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-                    WindowFront.scheduleRaise()
+                    openSettings()
+                    WindowFront.activateApp()
                 }
             }
             if unavailable > 0 {

@@ -15,12 +15,15 @@ public struct FileIdentity: Codable, Hashable, Sendable, Equatable {
     public init(url: URL, fileManager: FileManager = .default) throws {
         // URL resource values are cached on the URL instance. Pending jobs and
         // extraction validation must observe the current file on every call.
-        let values = try fileManager.attributesOfItem(atPath: url.path)
+        try self.init(path: url.path, attributes: fileManager.attributesOfItem(atPath: url.path))
+    }
+
+    init(path: String, attributes values: [FileAttributeKey: Any]) throws {
         guard let size = values[.size] as? NSNumber else {
             throw CocoaError(.fileReadUnknown)
         }
         let mtime = (values[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        self.init(path: url.path, fileSize: size.int64Value, mtime: mtime)
+        self.init(path: path, fileSize: size.int64Value, mtime: mtime)
     }
 
     public static func normalizePath(_ path: String) -> String {

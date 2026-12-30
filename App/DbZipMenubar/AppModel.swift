@@ -280,17 +280,29 @@ final class AppModel: ObservableObject {
         _ = openWizard(for: job)
     }
 
-    func deletePendingRecord(id: String) {
-        guard canDeletePending(id: id) else {
-            presentAlert(title: "无法删除", message: "该任务正在解压或复制中，请等待完成或结束后再删记录。")
+    func preparePendingDeletion(_ job: PendingJob) -> PendingFileDeletion? {
+        do {
+            return try jobQueue.prepareDeletion(job)
+        } catch {
+            presentAlert(title: "无法删除「\(job.fileName)」", message: error.localizedDescription)
+            return nil
+        }
+    }
+
+    func deletePendingFile(_ deletion: PendingFileDeletion) {
+        let job = deletion.job
+        // 用户确认期间向导可能已经开始处理，删除前再次检查。
+        guard canDeletePending(id: job.id) else {
+            presentAlert(title: "无法删除", message: "该任务正在准备、解压或复制，请等待任务结束。")
             return
         }
-        if activeCoordinator?.job.id == id {
-            dismissWizard()
-            jobQueue.cancelActiveWithoutRemovingPending()
+        do {
+            try jobQueue.deletePendingFile(deletion)
+        } catch {
+            presentAlert(title: "无法删除「\(job.fileName)」", message: error.localizedDescription)
+            return
         }
-        jobQueue.removeRecord(id: id)
-        refreshPending()
+        if activeCoordinator?.job.id == job.id { dismissWizard() }
         closePendingListIfEmpty()
     }
 

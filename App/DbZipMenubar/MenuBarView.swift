@@ -10,22 +10,19 @@ struct MenuBarView: View {
     var body: some View {
         Group {
             Button(appModel.pendingJobs.isEmpty ? "待处理…" : "待处理 (\(appModel.pendingCount))…") {
-                openWindow(id: "pending")
-                WindowFront.scheduleRaise()
+                openWindow.openAndActivate(id: "pending")
             }
 
             Button(appModel.extractSessions.isEmpty ? "解压历史…" : "解压历史 (\(appModel.extractSessions.count))…") {
                 appModel.refreshExtractSessions()
-                openWindow(id: "extractHistory")
-                WindowFront.scheduleRaise()
+                openWindow.openAndActivate(id: "extractHistory")
             }
 
             Button("选择 zip…") {
                 appModel.chooseZipManually()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     if appModel.activeCoordinator != nil {
-                        openWindow(id: "wizard")
-                        WindowFront.scheduleRaise()
+                        openWindow.openAndActivate(id: "wizard")
                     }
                 }
             }
@@ -43,7 +40,7 @@ struct MenuBarView: View {
 
             Button("设置…") {
                 openSettings()
-                WindowFront.scheduleRaise()
+                WindowFront.activateApp()
             }
 
             Divider()
@@ -53,16 +50,13 @@ struct MenuBarView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openWizardWindow)) { _ in
-            openWindow(id: "wizard")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "wizard")
         }
         .onReceive(NotificationCenter.default.publisher(for: .openPendingListWindow)) { _ in
-            openWindow(id: "pending")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "pending")
         }
         .onReceive(NotificationCenter.default.publisher(for: .openExtractHistoryWindow)) { _ in
-            openWindow(id: "extractHistory")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "extractHistory")
         }
         .alert(
             "提示",
@@ -74,8 +68,7 @@ struct MenuBarView: View {
             Button("打开解压历史") {
                 appModel.pendingUserMessage = nil
                 appModel.refreshExtractSessions()
-                openWindow(id: "extractHistory")
-                WindowFront.scheduleRaise()
+                openWindow.openAndActivate(id: "extractHistory")
             }
             Button("好", role: .cancel) {
                 appModel.pendingUserMessage = nil
@@ -92,8 +85,7 @@ struct MenuBarView: View {
         ) {
             Button("仍要处理") {
                 appModel.forceProcessMismatchedZip()
-                openWindow(id: "wizard")
-                WindowFront.scheduleRaise()
+                openWindow.openAndActivate(id: "wizard")
             }
             Button("取消", role: .cancel) {
                 appModel.manualMismatch = nil

@@ -52,6 +52,8 @@ public struct PendingJob: Codable, Hashable, Sendable, Equatable, Identifiable {
     public var fileName: String
     public var createdAt: TimeInterval
     public var forced: Bool
+    // 旧记录没有文件编号，仍按路径、大小和修改时间核对。
+    var sourceFileNumber: UInt64?
 
     public init(
         id: String = UUID().uuidString,
@@ -69,6 +71,20 @@ public struct PendingJob: Codable, Hashable, Sendable, Equatable, Identifiable {
 
     public var fileURL: URL {
         URL(fileURLWithPath: identity.path)
+    }
+
+    init(sourceURL: URL, forced: Bool) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw PendingFileError.invalidSource
+        }
+        self.init(identity: try FileIdentity(path: sourceURL.path, attributes: attributes),
+                  fileName: sourceURL.lastPathComponent, forced: forced)
+        sourceFileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
+    func matchesSource(_ other: PendingJob) -> Bool {
+        identity == other.identity && (sourceFileNumber == nil || sourceFileNumber == other.sourceFileNumber)
     }
 }
 

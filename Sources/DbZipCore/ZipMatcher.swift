@@ -7,7 +7,9 @@ public enum ZipArchiveKind: String, Codable, Sendable {
 
 /// 支持 KDS 诊断包、POS 业务包和 upload_log 日志包。
 public enum ZipMatcher {
-    private static let uploadLogPattern = #"^upload_log_[^_]+_[^_]+_[^_]+_[0-9]{10,}\.zip$"#
+    // 浏览器重复下载时会在扩展名前追加「 (1)」等序号，入队时仍使用原文件名。
+    private static let timestampSuffix = #"_[0-9]{10,}(?: ?\([1-9][0-9]*\))?\.zip$"#
+    private static let uploadLogPattern = #"^upload_log_[^_]+_[^_]+_[^_]+"# + timestampSuffix
 
     public static func archiveKind(for fileName: String) -> ZipArchiveKind {
         let lower = fileName.lowercased()
@@ -30,7 +32,7 @@ public enum ZipMatcher {
             return false
         }
 
-        guard lower.range(of: #"_[0-9]{10,}\.zip$"#, options: .regularExpression) != nil else {
+        guard lower.range(of: timestampSuffix, options: .regularExpression) != nil else {
             return false
         }
 
@@ -53,7 +55,7 @@ public enum ZipMatcher {
         if fileName.range(of: #"(^|_)[0-9]{9}_"#, options: .regularExpression) == nil {
             return "缺少 9 位数字段（业务号）"
         }
-        if lower.range(of: #"_[0-9]{10,}\.zip$"#, options: .regularExpression) == nil {
+        if lower.range(of: timestampSuffix, options: .regularExpression) == nil {
             return "缺少末尾时间戳段"
         }
         return "不符合目标 zip 规则"

@@ -1,34 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// 菜单栏 App（LSUIElement）打开窗口时强制激活并临时浮在普通窗口之上。
+@MainActor
 enum WindowFront {
     static func activateApp() {
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    /// openWindow 后窗口可能尚未创建，短重试置顶。
-    static func scheduleRaise(retries: Int = 10, interval: TimeInterval = 0.05) {
-        activateApp()
-        func attempt(_ left: Int) {
-            raiseOurWindows()
-            guard left > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + interval) {
-                attempt(left - 1)
-            }
-        }
-        DispatchQueue.main.async {
-            attempt(retries)
-        }
-    }
-
-    static func raiseOurWindows() {
-        activateApp()
-        for window in NSApp.windows where isUtilityWindow(window) {
-            configureFloating(window)
-            window.makeKeyAndOrderFront(nil)
-            window.orderFrontRegardless()
-        }
+        NSApp.activate()
     }
 
     /// 关闭「待处理」窗口（若当前已打开）。
@@ -61,73 +37,155 @@ enum WindowFront {
             || title == "DB Zip Wizard"
     }
 
-    static func configureFloating(_ window: NSWindow) {
-        window.level = .floating
+    static func configureFloating(_ window: NSWindow, level: NSWindow.Level) {
+        window.level = level
         window.collectionBehavior.insert([.moveToActiveSpace, .fullScreenAuxiliary])
         window.isMovableByWindowBackground = true
     }
+}
 
-    private static func isUtilityWindow(_ window: NSWindow) -> Bool {
-        // 排除菜单栏自身、不可见窗
-        guard window.isVisible || window.isMiniaturized else { return false }
-        if window.styleMask.contains(.nonactivatingPanel) { return false }
-        if window.frame.width < 80 || window.frame.height < 80 { return false }
-
-        if let id = window.identifier?.rawValue.lowercased() {
-            if id == "wizard" || id == "pending" || id == "extracthistory" { return true }
-            if id.contains("settings") || id.contains("preference") { return true }
-        }
-
-        let title = window.title
-        if title.contains("待处理") { return true }
-        if title.contains("解压历史") { return true }
-        if title.localizedCaseInsensitiveContains("wizard") { return true }
-        if title.contains("设置") || title.localizedCaseInsensitiveContains("settings") { return true }
-        if title.contains("DB Zip") { return true }
-        return false
+extension OpenWindowAction {
+    @MainActor
+    func openAndActivate(id: String) {
+        self(id: id)
+        WindowFront.activateApp()
     }
 }
 
-/// 挂到窗口根视图：出现时置顶并保持 floating。
-struct RaiseWindowOnAppear: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(WindowAccessor { window in
-                WindowFront.configureFloating(window)
-                WindowFront.activateApp()
-                window.makeKeyAndOrderFront(nil)
-                window.orderFrontRegardless()
-            })
-            .onAppear {
-                WindowFront.scheduleRaise()
-            }
-    }
-}
+struct FloatingWindowAccessor: NSViewRepresentable {
+    enum Role {
+        case pending, history, wizard, settings
 
-private struct WindowAccessor: NSViewRepresentable {
-    var onResolve: (NSWindow) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                onResolve(window)
+        var level: NSWindow.Level {
+            switch self {
+            case .pending, .history: return .floating
+            // 向导和设置高于列表，仍低于系统模态面板。
+            case .wizard, .settings: return NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
             }
         }
+    }
+
+    let role: Role
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.role = role
         return view
     }
+    func updateNSView(_ nsView: ObserverView, context: Context) {}
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window {
-                onResolve(window)
+    final class ObserverView: NSView {
+        private enum Placement {
+            case pending
+            case automatic
+            case manual
+        }
+
+        private static let visibleViews = NSHashTable<ObserverView>.weakObjects()
+        var role: Role = .wizard
+        private var placement = Placement.pending
+        private var visibility: NSKeyValueObservation?
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            resetPlacement()
+            visibility = nil
+            if let window {
+                NotificationCenter.default.removeObserver(self, name: nil, object: window)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            placement = .pending
+            guard let window else { return }
+            WindowFront.configureFloating(window, level: role.level)
+
+            func observe(_ name: Notification.Name, _ selector: Selector) {
+                NotificationCenter.default.addObserver(self, selector: selector, name: name, object: window)
+            }
+            observe(NSWindow.willCloseNotification, #selector(resetPlacement))
+            observe(NSWindow.didResizeNotification, #selector(adjustAfterResize))
+            observe(NSWindow.willMoveNotification, #selector(stopCentering))
+            observe(NSWindow.willStartLiveResizeNotification, #selector(stopCentering))
+            // 菜单栏应用的窗口有时先显示，稍后才获得键盘焦点。
+            visibility = window.observe(\.isVisible, options: [.initial, .new]) { [weak self] window, _ in
+                MainActor.assumeIsolated {
+                    if window.isVisible { self?.present() }
+                }
             }
         }
-    }
-}
 
-extension View {
-    func raiseWindowOnAppear() -> some View {
-        modifier(RaiseWindowOnAppear())
+        @objc private func resetPlacement() {
+            guard placement != .pending else { return }
+            placement = .pending
+            Self.visibleViews.remove(self)
+            Self.arrange(on: window?.screen)
+        }
+        @objc private func stopCentering() { placement = .manual }
+
+        private func present() {
+            guard placement == .pending else { return }
+            placement = .automatic
+            let pointer = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first { $0.frame.contains(pointer) }
+            guard let screen = screen ?? window?.screen ?? NSScreen.main else { return }
+            Self.visibleViews.add(self)
+            Self.arrange(on: screen, opening: self)
+        }
+
+        // 向导随步骤改变高度。手动拖动后仅在超出屏幕时调整，直到关闭。
+        @objc private func adjustAfterResize() {
+            guard placement != .pending, let window, !window.inLiveResize else { return }
+            if placement == .manual {
+                position(on: window.screen, x: window.frame.minX)
+            } else {
+                Self.arrange(on: window.screen)
+            }
+        }
+
+        // 单窗居中。向导和列表同时打开时，优先让向导居中，空间不足时只偏移必要的距离。
+        private static func arrange(on screen: NSScreen?, opening: ObserverView? = nil) {
+            guard let screen else { return }
+            let area = screen.visibleFrame
+            let views = visibleViews.allObjects.filter {
+                $0.placement == .automatic && ($0 === opening || $0.window?.screen == screen)
+            }
+            func width(_ role: Role) -> CGFloat {
+                views.first { $0.role == role }?.window?.frame.width ?? 0
+            }
+            let gap: CGFloat = 16
+            let wizard = width(.wizard)
+            let left = width(.pending)
+            let right = width(.history)
+            let minX = area.minX + (left > 0 ? left + gap : 0)
+            let maxX = area.maxX - wizard - (right > 0 ? right + gap : 0)
+            let centerX = (area.midX - wizard / 2).rounded()
+            let wizardX = minX <= maxX ? min(max(centerX, minX), maxX) : centerX
+            for view in views {
+                guard let window = view.window else { continue }
+                let x: CGFloat
+                switch view.role {
+                case .wizard: x = wizardX
+                case .pending where wizard > 0: x = max(area.minX, wizardX - gap - left)
+                case .history where wizard > 0: x = min(area.maxX - right, wizardX + wizard + gap)
+                default: x = (area.midX - window.frame.width / 2).rounded()
+                }
+                view.position(on: screen, x: x)
+            }
+        }
+
+        private func position(on screen: NSScreen?, x: CGFloat) {
+            guard let window, let screen, !window.styleMask.contains(.fullScreen) else { return }
+            let area = screen.visibleFrame
+            let frame = window.frame
+            var origin = frame.origin
+            if placement == .automatic {
+                origin.x = x
+                origin.y = (area.midY - frame.height / 2).rounded()
+            }
+            origin.y = min(max(origin.y, area.minY), area.maxY - frame.height)
+            if frame.origin != origin { window.setFrameOrigin(origin) }
+        }
     }
 }

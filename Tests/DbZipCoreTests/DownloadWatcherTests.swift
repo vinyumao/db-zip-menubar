@@ -62,6 +62,38 @@ final class DownloadWatcherTests: XCTestCase {
     }
 
     @MainActor
+    func testNumberedDownloadsReachQueueAsSeparateFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = JobQueue(pendingStore: PendingStore(appSupportDirectory: root),
+                             ignoreStore: IgnoreStore(appSupportDirectory: root))
+        let base = "upload_log_xx_yy_TESTDEVICE001_1730000000000"
+        let names = ["\(base).zip", "\(base) (1).zip", "\(base) (12).zip"]
+        let watcher = DownloadWatcher(stabilitySeconds: 0.1)
+        let probe = WatchProbe()
+        let detected = expectation(description: "Original and numbered ZIPs queued")
+        detected.expectedFulfillmentCount = names.count
+        probe.handler = { url in
+            XCTAssertNotNil(try? queue.ingestDetected(url: url), url.lastPathComponent)
+            detected.fulfill()
+        }
+        watcher.delegate = probe
+        watcher.start(directory: root, confirmedAccess: true)
+        XCTAssertTrue(watcher.isWatching())
+        defer { watcher.stop() }
+
+        for name in names {
+            try Data("same content".utf8).write(to: root.appendingPathComponent(name))
+        }
+        await fulfillment(of: [detected], timeout: 5)
+        XCTAssertEqual(Set(queue.pendingJobs.map(\.fileName)), Set(names))
+        XCTAssertEqual(Set(queue.pendingJobs.map(\.identity.path)), Set(names.map {
+            FileIdentity.normalizePath(root.appendingPathComponent($0).path)
+        }))
+    }
+
+    @MainActor
     func testColdStartDoesNotEnqueueExistingFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

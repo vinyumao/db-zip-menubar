@@ -5,6 +5,7 @@ import SwiftUI
 struct PendingListView: View {
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.openWindow) private var openWindow
+    @State private var deletionCandidate: PendingFileDeletion?
     @State private var confirmClear = false
     @State private var clearSkippedMessage: String?
 
@@ -28,7 +29,7 @@ struct PendingListView: View {
                     }
                     .disabled(appModel.pendingJobs.isEmpty || appModel.activeCoordinator != nil)
                 }
-                Button("清空全部", role: .destructive) {
+                Button("清空记录", role: .destructive) {
                     confirmClear = true
                 }
                 .disabled(appModel.pendingJobs.isEmpty)
@@ -54,8 +55,7 @@ struct PendingListView: View {
                         HStack(alignment: .top, spacing: 12) {
                             Button {
                                 if appModel.openWizard(for: job) {
-                                    openWindow(id: "wizard")
-                                    WindowFront.scheduleRaise()
+                                    openWindow.openAndActivate(id: "wizard")
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -84,11 +84,12 @@ struct PendingListView: View {
                             .buttonStyle(.plain)
 
                             Button(role: .destructive) {
-                                appModel.deletePendingRecord(id: job.id)
+                                deletionCandidate = appModel.preparePendingDeletion(job)
                             } label: {
                                 Image(systemName: "trash")
                             }
-                            .help(appModel.canDeletePending(id: job.id) ? "删除记录" : "任务进行中，无法删除")
+                            .accessibilityLabel("永久删除原 ZIP 文件")
+                            .help(appModel.canDeletePending(id: job.id) ? "永久删除原 ZIP 文件…" : "任务进行中，无法删除")
                             .disabled(!appModel.canDeletePending(id: job.id))
                         }
                         .padding(.vertical, 4)
@@ -101,6 +102,26 @@ struct PendingListView: View {
         .dropDestination(for: URL.self) { urls, _ in
             appModel.enqueueFiles(urls)
             return !urls.isEmpty
+        }
+        .confirmationDialog(
+            deletionCandidate?.sourceMissing == true ? "移除失效记录？" : "永久删除原 ZIP 文件？",
+            isPresented: Binding(
+                get: { deletionCandidate != nil },
+                set: { if !$0 { deletionCandidate = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deletionCandidate
+        ) { deletion in
+            Button(deletion.sourceMissing ? "移除记录" : "永久删除", role: .destructive) {
+                appModel.deletePendingFile(deletion)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { deletion in
+            if deletion.sourceMissing {
+                Text("原 ZIP 已不存在，仅移除「\(deletion.job.fileName)」的待处理记录。")
+            } else {
+                Text("\(deletion.job.identity.path)\n\n将同时移除待处理记录。文件不会移入废纸篓，删除后无法撤销。")
+            }
         }
         .confirmationDialog("清空全部待处理记录？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
@@ -125,8 +146,7 @@ struct PendingListView: View {
             Text(clearSkippedMessage ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: .openPendingListWindow)) { _ in
-            openWindow(id: "pending")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "pending")
         }
     }
 

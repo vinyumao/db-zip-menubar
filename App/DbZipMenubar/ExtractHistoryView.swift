@@ -51,8 +51,7 @@ struct ExtractHistoryView: View {
                         HStack(alignment: .top, spacing: 12) {
                             Button {
                                 if appModel.openExtractSession(session) {
-                                    openWindow(id: "wizard")
-                                    WindowFront.scheduleRaise()
+                                    openWindow.openAndActivate(id: "wizard")
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -104,8 +103,7 @@ struct ExtractHistoryView: View {
         .frame(minWidth: 480, minHeight: 420)
         .onAppear { appModel.refreshExtractSessions() }
         .onReceive(NotificationCenter.default.publisher(for: .openExtractHistoryWindow)) { _ in
-            openWindow(id: "extractHistory")
-            WindowFront.scheduleRaise()
+            openWindow.openAndActivate(id: "extractHistory")
         }
     }
 
